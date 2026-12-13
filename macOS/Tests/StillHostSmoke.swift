@@ -39,7 +39,7 @@ private final class StillHostChecks: NSObject, NSApplicationDelegate {
             do {
                 try await run(); complete = true; save()
                 if !unverified.isEmpty { print("Still host inconclusive: \(unverified.joined(separator: "; ")); remaining lifecycle checks passed"); exit(2) }
-                print("Still host passed: real Metal surface/Present, six scenes, Retina/resize/zero/fullscreen, inactive first paint, visibility/minimize/sleep signals, stale host isolation, modulation, retry/cancel and cleanup"); NSApp.terminate(nil)
+                print("Still host passed: real Metal surface/Present, seven scenes, Retina/resize/zero/fullscreen, inactive first paint, visibility/minimize/sleep signals, stale host isolation, modulation, retry/cancel and cleanup"); NSApp.terminate(nil)
             }
             catch { failures.append(String(describing: error)); save(); print("Still host failed: \(error)"); exit(1) }
         }
@@ -80,8 +80,11 @@ private final class StillHostChecks: NSObject, NSApplicationDelegate {
         try await wait(label + " suspend") { !view.isAnimating }
         try await Task.sleep(for: .milliseconds(100)) // Drain one already-admitted display callback.
         let before = frames(engine)
+        let rendered = metrics(engine)["rendered_frames"] as? Int
         try await Task.sleep(for: .milliseconds(250))
         try check(frames(engine) == before, label + " continued presenting")
+        try check(rendered != nil && metrics(engine)["rendered_frames"] as? Int == rendered,
+                  label + " continued rendering between presentations")
         record(label, engine, view)
     }
     func makeWindow(_ title: String, _ size: CGSize) -> FixtureWindow {
@@ -91,6 +94,64 @@ private final class StillHostChecks: NSObject, NSApplicationDelegate {
     func close(_ engine: EngineController) async {
         await engine.close()
     }
+
+    func checkLiquid(_ engine: EngineController, _ view: MetalHostView) async throws {
+        for rate in [FrameRatePreference.unlimited, .hz30, .unlimited] {
+            let sample = await engine.frameSample()
+            let before = frames(engine)
+            view.setFrameRatePreference(rate.rawValue)
+            try await wait("Liquid frame rate " + rate.title, foreground: true) {
+                let snapshot = metrics(engine)
+                return snapshot["display_sync"] as? Bool == (rate != .unlimited)
+                    && (snapshot["presented_frames"] as? Int ?? 0) > before + 8
+            }
+            try check((view.layer as? CAMetalLayer)?.displaySyncEnabled == (rate != .unlimited),
+                      "Metal display sync did not follow " + rate.title)
+            guard let sample, let current = await engine.frameSample(),
+                  let rates = current.rates(since: sample) else {
+                throw StillSmokeFailure(message: "Frame counters unavailable")
+            }
+            try check(rates.window > 0 && rates.render >= rates.window, "Inconsistent frame counters")
+            record("Liquid " + rate.title, engine, view)
+        }
+        try check(engine.selectPreset("builtin.tidepool"), "Liquid preset unavailable")
+        let edits: [(String, Float)] = [
+            ("liquid.drops", 8), ("liquid.lights", 8), ("liquid.grain", 0.6),
+            ("liquid.mirror", 0.68), ("liquid.drop8.diagonal", 1.24), ("liquid.drop8.pulse", 0.73),
+            ("liquid.dispersion", 0.71),
+            ("liquid.drop8.spray", 0.77), ("liquid.drop8.direction", -35), ("liquid.drop8.fan", 125),
+            ("liquid.drop8.range", 0.5), ("liquid.drop8.bead", 0.014), ("liquid.drop8.delay", -64),
+            ("liquid.drop8.group", 0.52), ("liquid.drop8.phase", -114),
+            ("liquid.drop8.immersion", 1), ("liquid.drop8.reach", 1.28),
+            ("liquid.light8.sections", 9), ("liquid.light8.gap", 0.39),
+            ("liquid.light8.height", 1.41), ("liquid.light8.flag", 0.62),
+            ("liquid.drop8.wake", 0.85), ("liquid.drop8.spacing", 0.147), ("liquid.drop8.propagation", -0.75),
+            ("liquid.drop8.x", 0.21), ("liquid.drop8.y", 0.69), ("liquid.drop8.response", 0),
+            ("liquid.light8.red", 0.82), ("liquid.light8.green", 0.33), ("liquid.light8.blue", 0.67),
+            ("liquid.light8.size", 0.28), ("liquid.light8.pinholes", 0.44),
+            ("liquid.light8.oval", 0.95), ("liquid.light8.sweep", -0.125),
+            ("liquid.light8.split", 0.67), ("liquid.light8.response", 1)
+        ]
+        engine.setParameters(edits)
+        try check(edits.allSatisfy { engine.parameter($0.0) == $0.1 }, "Liquid edits were lost")
+        let saved = engine.exportState()
+        try check(saved != nil, "Liquid state export failed")
+        let start = sceneFrames(engine, "liquid")
+        let input = StillModulationInput(timeSeconds: 4, motion: 0.5, turbulence: 0.75, light: 1)
+        engine.updateModulation(input, expiresAt: ProcessInfo.processInfo.systemUptime + 5)
+        try await wait("Liquid modulation", foreground: true) {
+            let presented = metrics(engine)["last_presented_modulation"] as? [String: Any]
+            return presented?["time_seconds"] as? Double == 4 && sceneFrames(engine, "liquid") >= start + 35
+        }
+        try check(engine.exportState() == saved, "Live modulation changed the saved Liquid state")
+        record("Liquid modulation with eight lights and eight drops", engine, view)
+        engine.updateModulation(nil, expiresAt: ProcessInfo.processInfo.systemUptime + 1)
+        try await wait("Liquid modulation clear", foreground: true) {
+            metrics(engine)["last_presented_modulation"] is NSNull
+        }
+        try check(engine.exportState() == saved, "Liquid modulation clear changed manual controls")
+    }
+
     func run() async throws {
         let engine = EngineController(quality: 0)
         try check(engine.initializationError == nil, "Metal unavailable: \(engine.initializationError ?? "")")
@@ -107,6 +168,10 @@ private final class StillHostChecks: NSObject, NSApplicationDelegate {
         try check(view.layer?.backgroundColor == nextColor && view.layer?.isOpaque == true,
                   "The changed placeholder color did not reach the opaque Metal layer")
         record("opaque placeholder before first paint", engine, view)
+        // The CLI test may launch on a different Space than the foreground
+        // app. Keep the inactive paint fixture visible until activation.
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        window.level = .floating
         window.orderFrontRegardless()
         defer { view.shutdown(); window.close() }
         try await wait("inactive first paint") { frames(engine) > 0 }
@@ -139,6 +204,8 @@ private final class StillHostChecks: NSObject, NSApplicationDelegate {
         NSApp.activate(); window.makeKeyAndOrderFront(nil)
         print("Waiting for native foreground activation"); fflush(stdout)
         try await wait("display link / real Present", attempts: 1200, foreground: true) { NSApp.isActive && view.isAnimating && frames(engine) > 10 }
+        window.level = .normal
+        window.collectionBehavior = [.fullScreenPrimary]
         record("active native surface", engine, view)
         let first = StillModulationInput(timeSeconds: 1, motion: 0.3, turbulence: 0.2, light: 0.1)
         let latest = StillModulationInput(timeSeconds: 2, motion: 0.7, turbulence: 0.6, light: 0.5)
@@ -166,7 +233,7 @@ private final class StillHostChecks: NSObject, NSApplicationDelegate {
         let expected = [Int((view.bounds.width * window.backingScaleFactor).rounded()), Int((view.bounds.height * window.backingScaleFactor).rounded())]
         try check(metrics(engine)["viewport_pixels"] as? [Int] == expected, "Retina viewport does not match points × backing scale")
         let catalog = engine.sceneCatalog().scenes.map(\.id).sorted()
-        try check(catalog == ["drift", "field", "fog", "frost", "glass", "ocean"], "Missing imported scene")
+        try check(catalog == ["drift", "field", "fog", "frost", "glass", "liquid", "ocean"], "Missing imported scene")
         for scene in catalog {
             NSApp.activate(); window.makeKeyAndOrderFront(nil)
             let before = sceneFrames(engine, scene)
@@ -174,6 +241,7 @@ private final class StillHostChecks: NSObject, NSApplicationDelegate {
             try await wait("real scene Present: " + scene, foreground: true) { sceneFrames(engine, scene) >= before + 12 }
             try check(engine.sceneCatalog().selected == scene, "Scene selection mismatch")
             record("scene " + scene, engine, view)
+            if scene == "liquid" { try await checkLiquid(engine, view) }
         }
         try check(!engine.selectScene("unsupported-scene"), "Invalid scene unexpectedly accepted")
         for size in [CGSize(width: 620, height: 380), CGSize(width: 1000, height: 640), CGSize(width: 800, height: 500)] {
@@ -199,7 +267,9 @@ private final class StillHostChecks: NSObject, NSApplicationDelegate {
         // avoids treating same-process window composition as an OS occlusion signal.
         // Cover the entire display, including any composition outside NSWindow.frame.
         // A fixture ready report makes a missing/failed child an actual test failure.
-        let frame = (window.screen?.frame ?? window.frame).insetBy(dx: -64, dy: -64)
+        // Resizing can leave part of the test window outside the display.
+        window.center()
+        let frame = (window.screen?.frame ?? window.frame).union(window.frame).insetBy(dx: -64, dy: -64)
         let coverReady = directory.appendingPathComponent("cover-ready.json")
         try? FileManager.default.removeItem(at: coverReady)
         let cover = Process(); cover.executableURL = Bundle.main.executableURL

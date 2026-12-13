@@ -66,6 +66,7 @@ private struct PresetCatalog: Codable {
 private final class StillHandleOwner: @unchecked Sendable {
     var handle: OpaquePointer?
     var suspended = false
+    var unlimited = false
     var attached = false
     var surfaceGeneration: UInt64 = 0
     var frameFailures = 0
@@ -77,6 +78,19 @@ private final class StillHandleOwner: @unchecked Sendable {
         if let handle { _ = still_engine_surface_detach(handle); still_engine_destroy(handle); self.handle = nil }
     }
     deinit { close() }
+}
+
+struct FrameSample: Sendable {
+    let time: TimeInterval
+    let rendered: Int
+    let presented: Int
+
+    func rates(since previous: FrameSample) -> (render: Int, window: Int)? {
+        let seconds = time - previous.time
+        guard seconds > 0, rendered >= previous.rendered, presented >= previous.presented else { return nil }
+        return (Int((Double(rendered - previous.rendered) / seconds).rounded()),
+                Int((Double(presented - previous.presented) / seconds).rounded()))
+    }
 }
 
 final class EngineController: @unchecked Sendable {
@@ -105,7 +119,9 @@ final class EngineController: @unchecked Sendable {
     }
     private lazy var frameSource: DispatchSourceUserDataAdd = {
         let source = DispatchSource.makeUserDataAddSource(queue: queue)
-        source.setEventHandler { [weak self] in self?.drainLatestFrame() }
+        source.setEventHandler { [weak self] in
+            autoreleasepool { self?.drainLatestFrame() }
+        }
         source.resume()
         return source
     }()
@@ -155,6 +171,7 @@ final class EngineController: @unchecked Sendable {
         let result = still_engine_surface_attach(handle, pointer, UInt32(max(0, physicalSize.width)), UInt32(max(0, physicalSize.height)))
         owner.surfaceGeneration &+= 1
         owner.attached = result == 0
+        owner.unlimited = false
         pendingLock.lock(); activeSurface = result == 0 ? owner.surfaceGeneration : nil; latestFrameSurface = nil; pendingLock.unlock()
         owner.frameFailures = 0; owner.reportedFailure = false
         logIfNeeded(result, operation: "surface attach")
@@ -178,11 +195,19 @@ final class EngineController: @unchecked Sendable {
         }
     }
 
-    func setSuspended(_ suspended: Bool, surface: UInt64) {
+    func setPlayback(suspended: Bool, unlimited: Bool, surface: UInt64) {
         queue.async { [weak self] in
             guard let self, let handle, owner.attached, owner.surfaceGeneration == surface else { return }
+            if owner.unlimited != unlimited {
+                let result = still_engine_display_sync_set(handle, unlimited ? 0 : 1)
+                logIfNeeded(result, operation: "display sync")
+                owner.unlimited = unlimited
+            }
             owner.suspended = suspended
             _ = suspended ? still_engine_suspend(handle) : still_engine_resume(handle)
+            if unlimited && !suspended {
+                requestFrame(CACurrentMediaTime(), surface: surface, animated: true)
+            }
         }
     }
 
@@ -208,18 +233,33 @@ final class EngineController: @unchecked Sendable {
     }
 
     private func drainLatestFrame() {
+        let continuous = owner.unlimited && !owner.suspended
         pendingLock.lock()
-        guard let handle, owner.attached, latestFrameSurface == owner.surfaceGeneration else { pendingLock.unlock(); return }
-        let timestamp = latestFrameTimestamp
-        let animated = latestFrameAnimated
+        guard let handle, owner.attached, activeSurface == owner.surfaceGeneration,
+              continuous || latestFrameSurface == owner.surfaceGeneration else { pendingLock.unlock(); return }
+        let timestamp = continuous ? CACurrentMediaTime() : latestFrameTimestamp
+        let animated = continuous || latestFrameAnimated
+        let present = latestFrameSurface == owner.surfaceGeneration
         latestFrameSurface = nil
         pendingLock.unlock()
         if animated && owner.suspended { return }
         if !animated { _ = still_engine_resume(handle) }
         applyPendingInputs()
-        let result = animated ? still_engine_frame_tick_animated(handle, timestamp) : still_engine_frame_tick(handle, timestamp)
+        let result: Int32
+        if !present {
+            result = still_engine_frame_render(handle, timestamp)
+        } else if animated {
+            result = still_engine_frame_tick_animated(handle, timestamp)
+        } else {
+            result = still_engine_frame_tick(handle, timestamp)
+        }
         logIfNeeded(result, operation: "frame")
         if !animated && owner.suspended { _ = still_engine_suspend(handle) }
+        // One successor per render. The display link requests presentation
+        // independently, so drawable waits do not pace the scene itself.
+        if continuous && !owner.reportedFailure {
+            frameSource.add(data: 1)
+        }
     }
 
     private func applyPendingInputs() {
@@ -421,6 +461,16 @@ final class EngineController: @unchecked Sendable {
 
     func exportMetrics() -> Data? {
         exportBuffer(still_engine_metrics_export)
+    }
+
+    // Sample actual submissions and presentations off the UI thread. A successful
+    // frame callback alone doesn't guarantee that a drawable was available.
+    nonisolated func frameSample() async -> FrameSample? {
+        guard let data = exportMetrics(),
+              let snapshot = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rendered = snapshot["rendered_frames"] as? Int,
+              let presented = snapshot["presented_frames"] as? Int else { return nil }
+        return FrameSample(time: CACurrentMediaTime(), rendered: rendered, presented: presented)
     }
 
     private func exportBuffer(_ function: (OpaquePointer?, UnsafeMutablePointer<UInt8>?, Int, UnsafeMutablePointer<Int>?) -> Int32) -> Data? {

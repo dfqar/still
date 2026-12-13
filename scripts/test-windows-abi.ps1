@@ -55,7 +55,7 @@ namespace Still {
                     "Modulation frame layout mismatch");
                 var count = Export<SceneCount>(library, "still_scene_count");
                 var sceneAt = Export<SceneAt>(library, "still_scene_descriptor");
-                string[] ids = { "drift", "fog", "ocean", "glass", "field", "frost" };
+                string[] ids = { "drift", "fog", "ocean", "glass", "field", "frost", "liquid" };
                 Require(count().ToUInt64() == (ulong)ids.Length, "Unexpected scene count");
                 for (uint i = 0; i < ids.Length; ++i) {
                     SceneDescriptor descriptor;

@@ -48,6 +48,7 @@ pub struct Renderer {
     size: [u32; 2],
     suspended: bool,
     compositor: Option<Compositor>,
+    previous_offscreen: Option<wgpu::SubmissionIndex>,
 }
 
 impl Renderer {
@@ -81,6 +82,7 @@ impl Renderer {
             size: [0, 0],
             suspended: false,
             compositor: None,
+            previous_offscreen: None,
         })
     }
 
@@ -137,11 +139,45 @@ impl Renderer {
         Ok(format)
     }
 
+    pub fn limit_offscreen_queue(&mut self, current: wgpu::SubmissionIndex) {
+        if let Some(previous) = self.previous_offscreen.replace(current) {
+            self.device
+                .poll(wgpu::Maintain::WaitForSubmissionIndex(previous));
+        }
+    }
+
     pub fn detach(&mut self) {
+        self.previous_offscreen = None;
         self.config = None;
         self.surface = None;
         self.compositor = None;
         self.size = [0, 0];
+    }
+
+    /// Keep the requested presentation mode across resizes and surface recovery.
+    /// Backends without immediate presentation retain their synchronized mode.
+    pub fn set_display_sync(&mut self, enabled: bool) -> Result<(), RendererError> {
+        let surface = self.surface.as_ref().ok_or(RendererError::Detached)?;
+        let config = self.config.as_mut().ok_or(RendererError::Detached)?;
+        let modes = surface.get_capabilities(&self.adapter).present_modes;
+        let mode = if !enabled && modes.contains(&wgpu::PresentMode::Immediate) {
+            wgpu::PresentMode::Immediate
+        } else {
+            wgpu::PresentMode::Fifo
+        };
+        if config.present_mode != mode && modes.contains(&mode) {
+            config.present_mode = mode;
+            if !self.size.contains(&0) {
+                surface.configure(&self.device, config);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn display_sync(&self) -> Option<bool> {
+        self.config
+            .as_ref()
+            .map(|config| config.present_mode != wgpu::PresentMode::Immediate)
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {

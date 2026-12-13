@@ -138,13 +138,14 @@ pub const OCEAN_DESCRIPTOR: SceneDescriptor = SceneDescriptor {
     parameters: &OCEAN_PARAMETERS,
 };
 
-pub const SCENE_DESCRIPTORS: [SceneDescriptor; 6] = [
+pub const SCENE_DESCRIPTORS: [SceneDescriptor; 7] = [
     DRIFT_DESCRIPTOR,
     FOG_DESCRIPTOR,
     OCEAN_DESCRIPTOR,
     crate::GLASS_DESCRIPTOR,
     crate::FIELD_DESCRIPTOR,
     crate::FROST_DESCRIPTOR,
+    crate::liquid_rig::DESCRIPTOR,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -654,6 +655,7 @@ pub fn preset_descriptors(stable_id: &str) -> Option<&'static [ScenePresetDescri
         "glass" => Some(&crate::GLASS_PRESET_DESCRIPTORS),
         "field" => Some(&crate::FIELD_PRESET_DESCRIPTORS),
         "frost" => Some(&crate::FROST_PRESET_DESCRIPTORS),
+        "liquid" => Some(&crate::liquid_rig::PRESETS),
         _ => None,
     }
 }
@@ -661,6 +663,7 @@ pub fn preset_descriptors(stable_id: &str) -> Option<&'static [ScenePresetDescri
 pub fn builtin_preset_content(scene_id: &str, preset_id: &str) -> Option<(u64, SceneParameters)> {
     match scene_id {
         "frost" => crate::frost::preset_content(preset_id),
+        "liquid" => crate::liquid_rig::content(preset_id),
         "glass" | "field" => crate::new_spaces::content(scene_id, preset_id),
         "drift" => {
             let preset = BUILTIN_PRESETS
@@ -714,6 +717,9 @@ pub fn create_scene(
             device, adapter, quality, seed,
         ))),
         "field" => Some(Box::new(crate::FieldScene::new(
+            device, adapter, quality, seed,
+        ))),
+        "liquid" => Some(Box::new(crate::liquid::LiquidScene::new(
             device, adapter, quality, seed,
         ))),
         "frost" => Some(Box::new(crate::FrostScene::new(
@@ -800,6 +806,7 @@ mod tests {
                             &mut encoder,
                             FramePlan {
                                 animated: false,
+                                intermediate: false,
                                 ticks: 2,
                                 fixed_dt: 1.0 / 120.0,
                                 display_dt: 1.0 / 60.0,

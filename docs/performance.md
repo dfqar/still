@@ -12,6 +12,19 @@ The 26 September Still 1.0 measurements below remain a frozen
 baseline and are not final Still 2.0 measurements. Diagnostic environment
 settings are inactive in normal launches.
 
+## Measuring current builds
+
+Run `python3 scripts/profile-release.py --scene liquid --seconds 30 --label liquid-free`
+after a release build. The default `--frame-rate unlimited` follows the app.
+Use `--frame-rate 60` for the cadence used in the historical measurements.
+Other choices are `auto`, `30`, and `native`.
+
+In `metrics.json`, `render_fps` counts all scene submissions, including
+intermediate renders. `lifetime_effective_fps` measures window presentations.
+Compare `rendered_frames` with `presented_frames` and check `observed_seconds`
+for interruptions. `screen_max_hz` is the maximum reported by macOS.
+The screen can show at most one new frame per refresh.
+
 ## Test system
 
 | Item | Value |
@@ -64,7 +77,7 @@ and slopes so growth cannot be hidden by a recent-frame percentile.
 STILL_REQUIRE_METAL_TESTS=1 scripts/test.sh
 python3 scripts/profile-release.py --seconds 3665 --cycle 60 --label hour-check
 python3 scripts/analyze-release-run.py build/perf/hour-check
-python3 scripts/profile-release.py --seconds 207 --lifecycle --label lifecycle-check
+python3 scripts/profile-release.py --seconds 239 --lifecycle --label lifecycle-check
 python3 scripts/profile-release.py --scene drift --seconds 75 --trace-seconds 30 --label drift-check
 python3 scripts/export-metal-trace.py build/perf/drift-check
 python3 scripts/analyze-release-run.py build/perf/drift-check --warmup-seconds 15
@@ -72,7 +85,7 @@ python3 scripts/analyze-release-run.py build/perf/drift-check --warmup-seconds 1
 
 Repeat the final three commands for `fog` and `ocean`, with unique labels.
 Run the diagnostics sequentially. The native lifecycle run exercises real
-window operations and injected sleep/wake notifications across all six spaces.
+window operations and injected sleep/wake notifications across all seven spaces.
 Check that every entry has `passed: true` in `build/perf/lifecycle-check/lifecycle.json`.
 
 ## Frozen Still 2.0 hour results

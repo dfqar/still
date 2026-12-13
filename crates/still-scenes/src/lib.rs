@@ -4,6 +4,8 @@ mod field;
 mod fog;
 mod frost;
 mod glass;
+mod liquid;
+mod liquid_rig;
 mod new_spaces;
 mod ocean;
 mod presets;

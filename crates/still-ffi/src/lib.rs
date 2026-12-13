@@ -702,7 +702,7 @@ pub unsafe extern "C" fn still_engine_frame_tick(
     engine: *mut StillEngine,
     timestamp_seconds: f64,
 ) -> StillResult {
-    frame_tick(engine, timestamp_seconds, false)
+    frame_tick(engine, timestamp_seconds, false, true)
 }
 
 /// Continuous display frames preserve palette interpolation across resume.
@@ -712,10 +712,25 @@ pub unsafe extern "C" fn still_engine_frame_tick_animated(
     engine: *mut StillEngine,
     timestamp_seconds: f64,
 ) -> StillResult {
-    frame_tick(engine, timestamp_seconds, true)
+    frame_tick(engine, timestamp_seconds, true, true)
 }
 
-fn frame_tick(engine: *mut StillEngine, timestamp_seconds: f64, animated: bool) -> StillResult {
+/// Advance and render into the attached scene targets without waiting for a
+/// window drawable. Use the animated tick whenever the display requests a frame.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn still_engine_frame_render(
+    engine: *mut StillEngine,
+    timestamp_seconds: f64,
+) -> StillResult {
+    frame_tick(engine, timestamp_seconds, true, false)
+}
+
+fn frame_tick(
+    engine: *mut StillEngine,
+    timestamp_seconds: f64,
+    animated: bool,
+    present: bool,
+) -> StillResult {
     with_engine(engine, |e| {
         if !timestamp_seconds.is_finite() {
             return StillResult::InvalidArgument;
@@ -725,10 +740,11 @@ fn frame_tick(engine: *mut StillEngine, timestamp_seconds: f64, animated: bool) 
         }
         let mut plan = e.clock.advance(timestamp_seconds);
         plan.animated = animated;
+        plan.intermediate = !present;
         let update_start = Instant::now();
         e.apply_frame_boundary_updates(plan.display_dt);
         let update_cpu = update_start.elapsed().as_secs_f32();
-        let frame = match e.renderer.acquire() {
+        let frame = match present.then(|| e.renderer.acquire()).transpose() {
             Ok(frame) => frame,
             Err(RendererError::Suspended | RendererError::Detached) => return StillResult::Ok,
             Err(err @ RendererError::Frame(still_renderer::wgpu::SurfaceError::OutOfMemory)) => {
@@ -751,7 +767,7 @@ fn frame_tick(engine: *mut StillEngine, timestamp_seconds: f64, animated: bool) 
         let mut encoder = e.renderer.create_encoder();
         let pointer = e.signals.pointer();
         let in_transition = e.transition.is_some();
-        let transition_finished = if let Some(transition) = &mut e.transition {
+        let (a, b, blend) = if let Some(transition) = &mut e.transition {
             let Some(outgoing) =
                 transition
                     .outgoing
@@ -763,57 +779,57 @@ fn frame_tick(engine: *mut StillEngine, timestamp_seconds: f64, animated: bool) 
             else {
                 return StillResult::Ok;
             };
-            if let Err(err) = e.renderer.prepare_compositor_sources(
-                (outgoing.source_key, outgoing.view),
-                (incoming.source_key, incoming.view),
-            ) {
-                return e.fail(StillResult::Renderer, err);
-            }
-            let blend = scene_transition_blend(transition.elapsed);
-            if let Err(err) = e.renderer.encode_composite(
-                &mut encoder,
-                &frame.view,
-                outgoing.exposure,
-                incoming.exposure,
-                blend,
-            ) {
-                return e.fail(StillResult::Renderer, err);
-            }
-            blend >= 1.0
+            (
+                outgoing,
+                Some(incoming),
+                scene_transition_blend(transition.elapsed),
+            )
         } else {
             let Some(output) = scene.encode(&e.renderer.queue, &mut encoder, plan, pointer) else {
                 return StillResult::Ok;
             };
-            if let Err(err) = e.renderer.prepare_compositor_sources(
-                (output.source_key, output.view),
-                (output.source_key, output.view),
-            ) {
+            (output, None, 0.0)
+        };
+        if let Some(target) = &frame {
+            let b = b.as_ref().unwrap_or(&a);
+            if let Err(err) = e
+                .renderer
+                .prepare_compositor_sources((a.source_key, a.view), (b.source_key, b.view))
+            {
                 return e.fail(StillResult::Renderer, err);
             }
             if let Err(err) = e.renderer.encode_composite(
                 &mut encoder,
-                &frame.view,
-                output.exposure,
-                output.exposure,
-                0.0,
+                &target.view,
+                a.exposure,
+                b.exposure,
+                blend,
             ) {
                 return e.fail(StillResult::Renderer, err);
             }
-            false
-        };
-        e.renderer.queue.submit(Some(encoder.finish()));
-        frame.texture.present();
-        e.last_presented_modulation = if scene.descriptor().supports_modulation {
-            e.modulation
-        } else {
-            None
-        };
-        if transition_finished {
+        }
+        let submission = e.renderer.queue.submit(Some(encoder.finish()));
+        e.metrics.record_render(timestamp_seconds);
+        if let Some(frame) = frame {
+            frame.texture.present();
+            e.last_presented_modulation = if scene.descriptor().supports_modulation {
+                e.modulation
+            } else {
+                None
+            };
+        }
+        if blend >= 1.0 {
             e.renderer.release_compositor_sources();
             if let Some(mut transition) = e.transition.take() {
                 transition.outgoing.release_gpu();
             }
             e.event("scene-transition-complete");
+        }
+        if !present {
+            // Drawables already provide backpressure on presentations. Bound
+            // intermediate work separately so it never waits on a display fence.
+            e.renderer.limit_offscreen_queue(submission);
+            return StillResult::Ok;
         }
         let encode_cpu = encode_start.elapsed().as_secs_f32();
         // Cadence uses the uncapped display timestamp, independent of simulation
@@ -1012,6 +1028,7 @@ pub unsafe extern "C" fn still_scene_descriptor(
             "ocean" => (c"ocean".as_ptr(), c"Ocean".as_ptr()),
             "glass" => (c"glass".as_ptr(), c"Glass".as_ptr()),
             "field" => (c"field".as_ptr(), c"Field".as_ptr()),
+            "liquid" => (c"liquid".as_ptr(), c"Liquid Glass".as_ptr()),
             "frost" => (c"frost".as_ptr(), c"Frost".as_ptr()),
             _ => return StillResult::InvalidState,
         };
@@ -1142,6 +1159,24 @@ pub unsafe extern "C" fn still_engine_quality_set(
             transition.outgoing.set_quality(e.quality.resolved());
         }
         StillResult::Ok
+    })
+}
+
+/// Request immediate presentation (0) or display synchronization (1) on an
+/// attached surface. The actual mode is reported as display_sync in metrics.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn still_engine_display_sync_set(
+    engine: *mut StillEngine,
+    enabled: u32,
+) -> StillResult {
+    with_engine(engine, |e| {
+        if enabled > 1 {
+            return StillResult::InvalidArgument;
+        }
+        match e.renderer.set_display_sync(enabled != 0) {
+            Ok(()) => StillResult::Ok,
+            Err(error) => e.fail(StillResult::Renderer, error),
+        }
     })
 }
 
@@ -1362,6 +1397,7 @@ pub unsafe extern "C" fn still_engine_metrics_export(
         metrics["quality_mode"] = (e.quality.selected() as u32).into();
         metrics["quality_tier"] = (e.quality.resolved() as u32).into();
         metrics["viewport_pixels"] = serde_json::json!(e.renderer.size());
+        metrics["display_sync"] = serde_json::json!(e.renderer.display_sync());
         metrics["modulation"] = serde_json::json!(e.modulation);
         metrics["last_presented_modulation"] = serde_json::json!(e.last_presented_modulation);
         match serde_json::to_vec_pretty(&metrics) {
@@ -1606,7 +1642,7 @@ mod tests {
                 .filter(|s| s.supports_modulation)
                 .map(|s| s.stable_id)
                 .collect::<Vec<_>>(),
-            vec!["drift", "frost"]
+            vec!["drift", "frost", "liquid"]
         );
     }
 
@@ -1623,7 +1659,7 @@ mod tests {
 
     #[test]
     fn native_scene_descriptor_catalog_matches_registry() {
-        assert_eq!(still_scene_count(), 6);
+        assert_eq!(still_scene_count(), 7);
         for (index, expected) in SCENE_DESCRIPTORS.iter().enumerate() {
             let mut descriptor = std::mem::MaybeUninit::<StillSceneDescriptor>::uninit();
             unsafe {
@@ -1721,6 +1757,14 @@ mod tests {
             };
             assert_eq!(
                 still_engine_frame_tick(&mut engine, f64::NAN),
+                StillResult::InvalidArgument
+            );
+            assert_eq!(
+                still_engine_frame_render(&mut engine, f64::NAN),
+                StillResult::InvalidArgument
+            );
+            assert_eq!(
+                still_engine_display_sync_set(&mut engine, 2),
                 StillResult::InvalidArgument
             );
             assert_eq!(

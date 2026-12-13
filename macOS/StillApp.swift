@@ -72,7 +72,7 @@ struct StillCommands: Commands {
                     .applicationName: "Still",
                     .applicationVersion: "2.2",
                     .version: "5",
-                    .credits: NSAttributedString(string: "Six generative ambient spaces rendered in real time with Rust, wgpu and Metal.")
+                    .credits: NSAttributedString(string: "Seven generative ambient spaces rendered in real time with Rust, wgpu and Metal.")
                 ])
             }
         }
@@ -108,10 +108,9 @@ struct StillCommands: Commands {
             qualityItem("High", value: 3)
         }
         CommandMenu("Frame Rate") {
-            frameRateItem("Auto", value: 0)
-            frameRateItem("30 Hz", value: 30)
-            frameRateItem("60 Hz", value: 60)
-            frameRateItem("Up to 120 Hz", value: 120)
+            ForEach(FrameRatePreference.allCases, id: \.rawValue) { rate in
+                frameRateItem(rate.title, value: rate.rawValue)
+            }
         }
         CommandMenu("Power") {
             powerItem("Automatic", value: 0)

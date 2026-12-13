@@ -268,6 +268,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             &mut encoder,
                             FramePlan {
                                 animated: false,
+                                intermediate: false,
                                 ticks: 2,
                                 fixed_dt: 1.0 / 120.0,
                                 interpolation: 0.0,

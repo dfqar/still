@@ -3,6 +3,20 @@ import AppKit
 import QuartzCore
 import Metal
 
+enum FrameRatePreference: Int, CaseIterable {
+    case unlimited = -1, auto = 0, hz30 = 30, hz60 = 60, native = 120
+
+    var title: String {
+        switch self {
+        case .unlimited: "Unlimited"
+        case .auto: "Auto"
+        case .hz30: "30 Hz"
+        case .hz60: "60 Hz"
+        case .native: "Native"
+        }
+    }
+}
+
 struct MetalCanvas: NSViewRepresentable {
     let engine: EngineController
     let frameRatePreference: Int
@@ -40,13 +54,14 @@ final class MetalHostView: NSView {
     private var systemSleeping = false
     private var lastPhysicalSize: CGSize?
     private var lastSuspended: Bool?
+    private var lastUnlimited: Bool?
     private var needsStillFrame = true
     private var contentRevision: UInt64 = 0
     private var placeholderColor: CGColor?
     private var lastRefreshRate: Float?
     private var lastPowerState: (Bool, UInt32)?
     private var wasInteractive = false
-    var isAnimating: Bool { displayLink != nil && displayLink?.isPaused == false }
+    var isAnimating: Bool { attached && lastSuspended == false }
     var isSurfaceAttached: Bool { attached }
     private var observers: [NSObjectProtocol] = []
     private var workspaceObservers: [NSObjectProtocol] = []
@@ -136,7 +151,7 @@ final class MetalHostView: NSView {
         displayLink?.invalidate(); displayLink = nil
         removeObservers()
         if let token = surfaceToken { engine.detach(surface: token); surfaceToken = nil }
-        lastPhysicalSize = nil; lastSuspended = nil; needsStillFrame = true
+        lastPhysicalSize = nil; lastSuspended = nil; lastUnlimited = nil; needsStillFrame = true
         lastRefreshRate = nil; lastPowerState = nil
         previousPointer = nil; wasInteractive = false
     }
@@ -144,7 +159,7 @@ final class MetalHostView: NSView {
     func setFrameRatePreference(_ value: Int) {
         guard frameRatePreference != value else { return }
         frameRatePreference = value
-        updateRefreshRate()
+        updateVisibility()
     }
 
     func setPowerPolicy(_ value: Int) {
@@ -154,6 +169,7 @@ final class MetalHostView: NSView {
     }
 
     @objc private func displayLinkFired(_ link: CADisplayLink) {
+        guard link === displayLink, !link.isPaused else { return }
         if let token = surfaceToken { engine.tick(link.timestamp, surface: token) }
     }
     private func startDisplayLink() {
@@ -165,7 +181,8 @@ final class MetalHostView: NSView {
     }
 
     private var preferredRefreshRate: Float {
-        let native = Float(max(1, min(window?.screen?.maximumFramesPerSecond ?? 60, 120)))
+        let native = Float(max(1, window?.screen?.maximumFramesPerSecond ?? 60))
+        if frameRatePreference == FrameRatePreference.unlimited.rawValue { return native }
         if frameRatePreference == 30 { return min(30, native) }
         if frameRatePreference == 60 { return min(60, native) }
         let process = ProcessInfo.processInfo
@@ -252,8 +269,13 @@ final class MetalHostView: NSView {
             && !isHiddenOrHasHiddenAncestor && !systemSleeping && physicalSize.width > 0 && physicalSize.height > 0
             && window?.occlusionState.contains(.visible) == true
         let animate = visible && (profileWhileInactive || NSApp.isActive)
+        let unlimited = frameRatePreference == FrameRatePreference.unlimited.rawValue
         displayLink?.isPaused = !animate
-        if lastSuspended != !animate { lastSuspended = !animate; engine.setSuspended(!animate, surface: token) }
+        if lastSuspended != !animate || lastUnlimited != unlimited {
+            lastSuspended = !animate
+            lastUnlimited = unlimited
+            engine.setPlayback(suspended: !animate, unlimited: unlimited, surface: token)
+        }
         if visible && !animate && needsStillFrame {
             needsStillFrame = false
             engine.renderStillFrame(ProcessInfo.processInfo.systemUptime, surface: token)

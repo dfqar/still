@@ -19,8 +19,9 @@ destroys the engine. The native layer therefore always outlives
 
 ## ADR-002 — Time and presentation
 
-The display link supplies cadence, not simulation time. `FrameClock` advances a
-fixed 1/120-second step, performs at most four ticks, discards accumulated time
+See ADR-023 for the current rendering and presentation policy.
+`FrameClock` advances a fixed 1/120-second step, performs at most four ticks,
+discards accumulated time
 after stalls or resume, and exposes interpolation alpha. FIFO presentation and
 two desired frames of latency keep motion stable without an unbounded queue.
 Parameter smoothing is exponential and uses elapsed time, so it is independent
@@ -358,3 +359,18 @@ The Swift host coalesces transient modulation and drops expired values at the
 next paint. Drift and Frost read modulation during encode. The C ABI version
 and save schema stay at 2 and 3 respectively. The media host owns the meaning
 and lifetime of the inputs. [Generic control API](ambient-control-api.md)
+
+## ADR-023 — Independent rendering and presentation
+
+Unlimited is the default on macOS. A coalescing source on the serial engine
+queue schedules one successor for each active render. The display link requests
+a window presentation at the screen's cadence. Between requests, the engine
+renders directly into scene textures and waits for the preceding offscreen
+submission before scheduling more work. This bounds queue growth without a timer. Metal
+uses immediate presentation where available. Rate-limited modes use FIFO.
+
+All samples advance the same clock. Liquid Glass integrates linear light
+between presentations with a short exposure. Each presentation ends the
+exposure. A visible inactive window keeps the single-paint policy in ADR-022.
+Hiding, detaching or suspending the surface stops continuous rendering.
+Diagnostics count scene submissions and window presentations independently.

@@ -185,6 +185,12 @@ StillResult still_engine_frame_tick(struct StillEngine *engine, double timestamp
  */
 StillResult still_engine_frame_tick_animated(struct StillEngine *engine, double timestamp_seconds);
 
+/**
+ * Advance and render into the attached scene targets without waiting for a
+ * window drawable. Use the animated tick whenever the display requests a frame.
+ */
+StillResult still_engine_frame_render(struct StillEngine *engine, double timestamp_seconds);
+
 StillResult still_engine_input_batch(struct StillEngine *engine,
                                      const struct StillPointerEvent *events,
                                      size_t count);
@@ -220,6 +226,12 @@ StillResult still_engine_parameter_catalog_export(struct StillEngine *engine,
 StillResult still_engine_new_variation(struct StillEngine *engine);
 
 StillResult still_engine_quality_set(struct StillEngine *engine, uint32_t quality);
+
+/**
+ * Request immediate presentation (0) or display synchronization (1) on an
+ * attached surface. The actual mode is reported as display_sync in metrics.
+ */
+StillResult still_engine_display_sync_set(struct StillEngine *engine, uint32_t enabled);
 
 StillResult still_engine_display_refresh_set(struct StillEngine *engine, float refresh_hz);
 

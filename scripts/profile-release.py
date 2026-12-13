@@ -26,9 +26,10 @@ def capture(pid, destination):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--scene", choices=["drift", "fog", "ocean", "glass", "field", "frost"], default="drift")
+    parser.add_argument("--scene", choices=["drift", "fog", "ocean", "glass", "field", "frost", "liquid"], default="drift")
     parser.add_argument("--preset")
     parser.add_argument("--quality", choices=["0", "1", "2", "3"], default="2")
+    parser.add_argument("--frame-rate", choices=["unlimited", "auto", "30", "60", "native"], default="unlimited")
     parser.add_argument("--seconds", type=int, default=100)
     parser.add_argument("--cycle", type=float, default=0)
     parser.add_argument("--trace-seconds", type=int, default=0)
@@ -49,15 +50,16 @@ def main():
     output = ROOT / "build/perf" / args.label
     output.mkdir(parents=True, exist_ok=True)
     metrics_path = output / "metrics.json"
+    frame_rate = {"unlimited": "-1", "auto": "0", "native": "120"}.get(args.frame_rate, args.frame_rate)
     environment = dict(os.environ, STILL_PROFILE_RUN="1", STILL_PROFILE_WHEN_INACTIVE="1",
-                       STILL_INITIAL_SCENE=args.scene, STILL_QUALITY=args.quality, STILL_FRAME_RATE="60",
+                       STILL_INITIAL_SCENE=args.scene, STILL_QUALITY=args.quality, STILL_FRAME_RATE=frame_rate,
                        STILL_EXIT_AFTER_SECONDS=str(args.seconds), STILL_METRICS_PATH=str(metrics_path),
                        STILL_SCENE_CYCLE_SECONDS=str(args.cycle))
     if args.preset:
         environment["STILL_INITIAL_PRESET"] = args.preset
     if args.lifecycle:
-        if args.seconds < 207:
-            parser.error("six-space lifecycle coverage needs at least 207 seconds")
+        if args.seconds < 239:
+            parser.error("seven-space lifecycle coverage needs at least 239 seconds")
         environment["STILL_LIFECYCLE_PATH"] = str(output / "lifecycle.json")
         environment["STILL_PROFILE_WHEN_INACTIVE"] = "0"
     identity = hashlib.sha256(APP.read_bytes()).hexdigest()
@@ -115,6 +117,7 @@ def main():
                                                    and s["lifetime_effective_fps"] >= 59.0 for s in scene_metrics))
         (output / "run.json").write_text(json.dumps(summary, indent=2) + "\n")
         print(json.dumps({"output": str(output), "frames": metrics["presented_frames"],
+                          "render_fps": metrics.get("render_fps"), "screen_max_hz": metrics.get("screen_max_hz"),
                           "fps": metrics["lifetime_effective_fps"], "continuous_hour_pass": summary["continuous_hour_pass"]}))
     finally:
         if app is not None and app.poll() is None:

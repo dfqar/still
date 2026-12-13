@@ -7,7 +7,7 @@ Run commands from the checkout root.
 
 - [macOS](../macOS) contains the SwiftUI/AppKit app, surface lifecycle, and native smoke fixture.
 - [still-core](../crates/still-core) defines scene state, timing, signals, and automatic quality.
-- [still-scenes](../crates/still-scenes) contains the six scene implementations, WGSL, and presets.
+- [still-scenes](../crates/still-scenes) contains the seven scene implementations, WGSL, and presets.
 - [still-renderer](../crates/still-renderer) owns the GPU device, presentation surface, and compositor.
 - [still-ffi](../crates/still-ffi) connects the engine to native hosts through a versioned C ABI.
 - [xtask](../xtask) builds the engine, regenerates its header, and verifies release artifacts.
@@ -41,12 +41,12 @@ including the test with an injected visibility signal.
 scripts/smoke-still.sh
 ```
 
-The release executable has a separate lifecycle diagnostic across all six
+The release executable has a separate lifecycle diagnostic across all seven
 spaces. Close any running Still instance before running it. Check that every
 entry in `build/perf/lifecycle-check/lifecycle.json` has `passed: true`.
 
 ```sh
-python3 scripts/profile-release.py --lifecycle --seconds 207 --label lifecycle-check
+python3 scripts/profile-release.py --lifecycle --seconds 239 --label lifecycle-check
 ```
 
 See [Performance verification](performance.md) for tracing and longer runs.

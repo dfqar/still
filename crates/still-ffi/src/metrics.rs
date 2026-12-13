@@ -73,6 +73,9 @@ impl FrameMetrics {
 
 pub struct Metrics {
     total: FrameMetrics,
+    first_render: Option<f64>,
+    last_render: f64,
+    rendered_frames: u64,
     scenes: BTreeMap<&'static str, FrameMetrics>,
     transition_frames: u64,
 }
@@ -81,6 +84,9 @@ impl Default for Metrics {
     fn default() -> Self {
         Self {
             total: FrameMetrics::default(),
+            first_render: None,
+            last_render: 0.0,
+            rendered_frames: 0,
             scenes: still_scenes::SCENE_DESCRIPTORS
                 .iter()
                 .map(|d| (d.stable_id, FrameMetrics::default()))
@@ -91,6 +97,12 @@ impl Default for Metrics {
 }
 
 impl Metrics {
+    pub fn record_render(&mut self, timestamp: f64) {
+        self.first_render.get_or_insert(timestamp);
+        self.last_render = timestamp;
+        self.rendered_frames += 1;
+    }
+
     pub fn record(&mut self, scene: &'static str, cpu: f32, display: f32, transition: bool) {
         self.total.record(cpu, display);
         if transition {
@@ -102,6 +114,14 @@ impl Metrics {
 
     pub fn export(&self) -> serde_json::Value {
         let mut result = self.total.export();
+        let span = self.last_render - self.first_render.unwrap_or_default();
+        let fps = if span > 0.0 {
+            self.rendered_frames.saturating_sub(1) as f64 / span
+        } else {
+            0.0
+        };
+        result["rendered_frames"] = self.rendered_frames.into();
+        result["render_fps"] = fps.into();
         result["metric_schema_version"] = 2.into();
         result["transition_frames"] = self.transition_frames.into();
         result["scenes"] = self
@@ -117,6 +137,22 @@ impl Metrics {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn intermediate_renders_do_not_count_as_presentations() {
+        let mut metrics = Metrics::default();
+        for i in 0..=240 {
+            metrics.record_render(i as f64 / 240.0);
+            if i % 4 == 0 {
+                metrics.record("liquid", 0.0005, 1.0 / 60.0, false);
+            }
+        }
+        let json = metrics.export();
+        assert_eq!(json["rendered_frames"], 241);
+        assert_eq!(json["render_fps"], 240.0);
+        assert_eq!(json["presented_frames"], 61);
+        assert_eq!(json["scenes"]["liquid"]["presented_frames"], 61);
+    }
 
     #[test]
     fn bounded_ring_keeps_lifetime_counters_and_uncapped_gaps() {

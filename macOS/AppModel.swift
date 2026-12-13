@@ -52,11 +52,12 @@ final class AppModel: ObservableObject {
         let environment = ProcessInfo.processInfo.environment
         let rawQuality = Self.diagnosticRun ? Int(environment["STILL_QUALITY"] ?? "2") ?? 2 : UserDefaults.standard.integer(forKey: "device.quality")
         let savedQuality = UInt32((0...3).contains(rawQuality) ? rawQuality : 0)
-        let rawFrameRate = Self.diagnosticRun ? Int(environment["STILL_FRAME_RATE"] ?? "60") ?? 60 : UserDefaults.standard.integer(forKey: "device.frameRate")
-        let savedFrameRate = [0, 30, 60, 120].contains(rawFrameRate) ? rawFrameRate : 0
+        let rawFrameRate = Self.diagnosticRun
+            ? environment["STILL_FRAME_RATE"].flatMap(Int.init)
+            : UserDefaults.standard.object(forKey: "device.framePacing") as? Int
         let savedPowerPolicy = UserDefaults.standard.integer(forKey: "device.powerPolicy")
         quality = savedQuality
-        frameRatePreference = savedFrameRate
+        frameRatePreference = (rawFrameRate.flatMap(FrameRatePreference.init(rawValue:)) ?? .unlimited).rawValue
         powerPolicy = Self.diagnosticRun ? 1 : ((0...2).contains(savedPowerPolicy) ? savedPowerPolicy : 0)
         self.engineFactory = engineFactory ?? { quality in
             let controller = EngineController(quality: quality)
@@ -194,11 +195,18 @@ final class AppModel: ObservableObject {
     }
 
     func setColor(prefix: String, red: Double, green: Double, blue: Double) {
+        setNormalized([(prefix + "red", red), (prefix + "green", green), (prefix + "blue", blue)])
+    }
+
+    func setPosition(prefix: String, x: Double, y: Double) {
+        setNormalized([(prefix + "x", x), (prefix + "y", y)])
+    }
+
+    private func setNormalized(_ components: [(String, Double)]) {
         guard let engine else { return }
-        // One engine queue operation publishes RGB together between frames.
-        let components = [(prefix + "red", red), (prefix + "green", green), (prefix + "blue", blue)]
-        for (id, value) in components { values[id] = min(max(value, 0), 1) }
-        engine.setParameters(components.map { ($0.0, Float($0.1)) })
+        let validated = components.map { ($0.0, min(max($0.1, 0), 1)) }
+        for (id, value) in validated { values[id] = value }
+        engine.setParameters(validated.map { ($0.0, Float($0.1)) })
         selectedPreset = nil
         scheduleSave()
         noteActivity()
@@ -212,8 +220,9 @@ final class AppModel: ObservableObject {
     }
 
     func setFrameRatePreference(_ value: Int) {
+        guard FrameRatePreference(rawValue: value) != nil else { return }
         frameRatePreference = value
-        if !Self.diagnosticRun { UserDefaults.standard.set(value, forKey: "device.frameRate") }
+        if !Self.diagnosticRun { UserDefaults.standard.set(value, forKey: "device.framePacing") }
         noteActivity()
     }
 
@@ -459,8 +468,10 @@ final class AppModel: ObservableObject {
               let raw = engine?.exportMetrics(),
               var metrics = try? JSONSerialization.jsonObject(with: raw) as? [String: Any] else { return }
         for window in NSApp.windows {
-            if let view = window.contentView, let bytes = metalHost(in: view)?.allocatedMetalBytes {
-                metrics["metal_allocated_bytes"] = bytes
+            if let view = window.contentView, let host = metalHost(in: view) {
+                metrics["metal_allocated_bytes"] = host.allocatedMetalBytes
+                metrics["screen_max_hz"] = window.screen?.maximumFramesPerSecond
+                metrics["frame_rate_mode"] = FrameRatePreference(rawValue: frameRatePreference)?.title
                 break
             }
         }
